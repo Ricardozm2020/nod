@@ -135,7 +135,7 @@ export interface RuntimeContext {
   speech?: { mode: SpeechReplyMode; available: boolean };
   firstConversationTurn?: boolean;
   replyTo?: {
-    id: string;
+    id?: string;
     role: string;
     text: string;
     audioCaption?: string;

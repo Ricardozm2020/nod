@@ -96,6 +96,7 @@ interface ChannelOptions {
     attachments?: Artifact[],
     onInserted?: () => void,
     stopSignal?: AbortSignal,
+    replyQuote?: string,
   ) => Promise<string>;
   stopSignal?: () => AbortSignal;
   messageAccepted?: () => (channel: string) => void;
@@ -172,6 +173,7 @@ interface InboxRow extends ChannelIdentity {
   source_id: string;
   thread_id: string;
   provider_reply_id: string | null;
+  provider_reply_quote: string | null;
   text: string;
   message_id: string | null;
   attachments: Artifact[];
@@ -215,6 +217,7 @@ const messageSchema = z
       .optional(),
     sentAt: z.date(),
     replyToMessageId: z.string().min(1).optional(),
+    replyQuote: z.string().trim().min(1).max(4000).optional(),
   })
   .refine((message) => Boolean(message.text || message.attachments?.length));
 const reactionSchema = z.object({
@@ -360,6 +363,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
   );
   ALTER TABLE channel_inbox ADD COLUMN IF NOT EXISTS provider_reply_id text;
+  ALTER TABLE channel_inbox ADD COLUMN IF NOT EXISTS provider_reply_quote text;
   ALTER TABLE channel_inbox ADD COLUMN IF NOT EXISTS attachments jsonb NOT NULL DEFAULT '[]';
   ALTER TABLE channel_inbox ADD COLUMN IF NOT EXISTS conversation_thread_id uuid;
   ALTER TABLE channel_inbox ADD COLUMN IF NOT EXISTS media_usage_ids text[] NOT NULL DEFAULT '{}';
@@ -848,7 +852,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         reason,
       });
     if (!parsed.success || parsed.data.channelId !== channelId) return dropped('invalid_message');
-    const { accountId, senderId, messageId, threadId, sentAt, replyToMessageId } = parsed.data;
+    const { accountId, senderId, messageId, threadId, sentAt, replyToMessageId, replyQuote } =
+      parsed.data;
     let { text } = parsed.data;
     const identity = { provider: channelId, account_id: accountId, sender_id: senderId };
     if (closed || replacing) return;
@@ -998,8 +1003,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         if (verification?.turnId && media?.usageIds.length)
           await options.attributeMediaUsage?.(database, media.usageIds, verification.turnId);
         await database.query(
-          `INSERT INTO channel_inbox(source_id,provider,account_id,sender_id,thread_id,text,received_at,message_id,state,turn_id,owner_id,channel,provider_reply_id,attachments,conversation_thread_id,media_usage_ids)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT(source_id) DO NOTHING`,
+          `INSERT INTO channel_inbox(source_id,provider,account_id,sender_id,thread_id,text,received_at,message_id,state,turn_id,owner_id,channel,provider_reply_id,attachments,conversation_thread_id,media_usage_ids,provider_reply_quote)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT(source_id) DO NOTHING`,
           [
             sourceId,
             channelId,
@@ -1017,6 +1022,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
             JSON.stringify(attachments),
             conversationThreadId ?? null,
             media?.usageIds ?? [],
+            (replyToMessageId && replyQuote) || null,
           ],
         );
         if (strict && (closed || replacing || receiveSignal.aborted || !permitted(identity)))
@@ -1282,6 +1288,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           inserted = true;
         },
         stopSignal,
+        replyToMessageId ? undefined : (row.provider_reply_quote ?? undefined),
       );
       await options.attributeMediaUsage?.(client, row.media_usage_ids ?? [], turnId);
       await client.query(

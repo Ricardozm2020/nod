@@ -39,6 +39,7 @@ export interface InboundMessage {
   text: string;
   attachments?: MessagingAttachment[];
   replyToMessageId?: string;
+  replyQuote?: string;
   sentAt: Date;
 }
 

@@ -977,7 +977,9 @@ export async function submitUserMessage(
     }
     if (
       options.replyQuote !== undefined &&
-      (!options.replyToMessageId || !options.replyQuote.trim() || options.replyQuote.length > 4000)
+      ((!options.replyToMessageId && options.sourceId === undefined) ||
+        !options.replyQuote.trim() ||
+        options.replyQuote.length > 4000)
     )
       throw httpError('Select a passage of 4,000 characters or fewer.');
     const live = !stop.aborted;
@@ -2026,7 +2028,7 @@ async function loadMessage(messageId: string | null) {
   const message = messageId
     ? (
         await pool.query(
-          `SELECT s.attachments,s.audio_caption,r.audio_caption AS reply_audio_caption,r.id,r.role,COALESCE(s.reply_quote,r.text) AS text,r.attachments AS reply_attachments,r.presentation,r.answer_choices,
+          `SELECT s.attachments,s.audio_caption,s.reply_quote,s.reply_to_message_id AS reply_target,r.audio_caption AS reply_audio_caption,r.id,r.role,COALESCE(s.reply_quote,r.text) AS text,r.attachments AS reply_attachments,r.presentation,r.answer_choices,
            s.role='user' AND NOT EXISTS (
              SELECT 1 FROM messages earlier WHERE earlier.owner_id=s.owner_id AND earlier.thread_id=s.thread_id
                AND earlier.role='user' AND (earlier.created_at,earlier.id)<(s.created_at,s.id)
@@ -2049,7 +2051,9 @@ async function loadMessage(messageId: string | null) {
         presentation: message.presentation,
         answerChoices: message.answer_choices,
       }
-    : undefined;
+    : typeof message?.reply_quote === 'string' && message.reply_target === null
+      ? { role: 'quote', text: message.reply_quote as string }
+      : undefined;
   return {
     ...(typeof message?.audio_caption === 'string'
       ? { audioCaption: message.audio_caption as string }
@@ -2061,7 +2065,9 @@ async function loadMessage(messageId: string | null) {
     inputAttachments: (message?.attachments ?? []) as StoredAttachment[],
     uploads: [
       ...((message?.attachments ?? []) as StoredAttachment[]),
-      ...((replyTo?.attachments ?? []) as StoredAttachment[]),
+      ...((replyTo && 'attachments' in replyTo
+        ? (replyTo.attachments ?? [])
+        : []) as StoredAttachment[]),
     ],
     replyTo,
   };

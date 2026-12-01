@@ -20,6 +20,7 @@ import {
   telegramAttachments,
   telegramMessage,
   telegramPairing,
+  telegramReplyQuote,
   telegramUpdateTypes,
 } from './telegram.ts';
 import { modelServiceError } from '../model-error.ts';
@@ -901,6 +902,7 @@ export function createChatSdkTransport(
               date: parsed.data.date,
             }).id
           : undefined;
+        const replyQuote = telegramReplyQuote(parsed.data);
         return accepted([
           {
             channelId: 'telegram',
@@ -908,6 +910,7 @@ export function createChatSdkTransport(
             senderId: String(parsed.data.from.id),
             messageId: message.id,
             replyToMessageId: replyId,
+            ...(replyQuote ? { replyQuote } : {}),
             threadId: message.threadId,
             text,
             ...(attachments.length ? { attachments } : {}),

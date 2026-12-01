@@ -3639,6 +3639,7 @@ async function initializeApplication(
         attachments,
         onInserted,
         stopSignal,
+        replyQuote,
       ) =>
         (
           await userMessages.submit(text, attachments, {
@@ -3647,6 +3648,7 @@ async function initializeApplication(
             client,
             clientMessageId: messageId,
             replyToMessageId,
+            ...(replyQuote ? { replyQuote } : {}),
             answer,
             onInserted,
             stopSignal,

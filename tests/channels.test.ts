@@ -16,7 +16,11 @@ import { createCommunication } from '../src/server/communication.ts';
 import { locksTable } from '../src/server/locks.ts';
 import { createChatSdkTransport } from '../src/providers/chat-sdk/index.ts';
 import { MessagingAttachmentError, type MessagingTransport } from '../src/ports/messaging.ts';
-import { telegramAttachments, telegramMessage } from '../src/providers/chat-sdk/telegram.ts';
+import {
+  telegramAttachments,
+  telegramMessage,
+  telegramReplyQuote,
+} from '../src/providers/chat-sdk/telegram.ts';
 import {
   createWhatsAppLinkedTransport,
   type WhatsAppDrop,
@@ -1626,6 +1630,52 @@ test('Telegram voice, contact and location replies still send when the message t
     'sendLocation',
     'sendVenue',
   ]);
+});
+
+test('Telegram replies carry the quoted text, caption or media kind', () => {
+  const replied = (content: Record<string, unknown>) => ({
+    reply_to_message: { message_id: 41, ...content },
+  });
+  assert.equal(telegramReplyQuote({}), undefined);
+  assert.equal(telegramReplyQuote(replied({})), undefined);
+  assert.equal(
+    telegramReplyQuote(replied({ text: '  Book the\n\ntable  for four ' })),
+    'Book the table for four',
+  );
+  assert.equal(
+    telegramReplyQuote(replied({ photo: [{ file_id: 'x' }], caption: 'Menu' })),
+    '[photo] Menu',
+  );
+  assert.equal(telegramReplyQuote(replied({ photo: [{ file_id: 'x' }] })), '[photo]');
+  assert.equal(
+    telegramReplyQuote(replied({ document: { file_id: 'x', file_name: 'invoice.pdf' } })),
+    '[file "invoice.pdf"]',
+  );
+  assert.equal(telegramReplyQuote(replied({ voice: { file_id: 'x' } })), '[voice message]');
+  assert.equal(
+    telegramReplyQuote(replied({ sticker: { file_id: 'x', emoji: '👍' } })),
+    '[sticker 👍]',
+  );
+  assert.equal(
+    telegramReplyQuote({
+      ...replied({ text: 'First line. Second line.' }),
+      quote: { text: 'Second line.', position: 12 },
+    }),
+    'Second line.',
+  );
+  assert.equal(telegramReplyQuote(replied({ text: 42, caption: 'Fallback' })), 'Fallback');
+  const long = telegramReplyQuote(replied({ text: `${'a'.repeat(3998)}😀😀` }))!;
+  assert.equal(long.length, 3999);
+  assert.ok(long.endsWith('a…'));
+  const parsed = telegramMessage.parse({
+    message_id: 42,
+    date: 1,
+    from: { id: 123456, is_bot: false, first_name: 'Fixture' },
+    chat: { id: 123456, type: 'private' },
+    text: 'This one?',
+    reply_to_message: { message_id: 41, text: 'Quoted fixture' },
+  });
+  assert.equal(telegramReplyQuote(parsed), 'Quoted fixture');
 });
 
 test('WhatsApp accepts the linked phone by a confirmed private ID when mapping lookups miss', async (t) => {
@@ -4839,6 +4889,7 @@ test(
     const reacting: { provider: string; body: Record<string, unknown> }[] = [];
     const reactedTo: [string, string | null][] = [];
     const replyTargets: { sourceId: string; messageId: string | undefined }[] = [];
+    const replyQuotes: { sourceId: string; quote: string | undefined }[] = [];
     t.mock.method(
       globalThis,
       'fetch',
@@ -4953,8 +5004,21 @@ test(
       reacted: async (messageId, reaction) => {
         reactedTo.push([messageId, reaction]);
       },
-      submit: async (_text, sourceId, client, channel, _messageId, _answer, replyToMessageId) => {
+      submit: async (
+        _text,
+        sourceId,
+        client,
+        channel,
+        _messageId,
+        _answer,
+        replyToMessageId,
+        _attachments,
+        _onInserted,
+        _stopSignal,
+        replyQuote,
+      ) => {
         replyTargets.push({ sourceId, messageId: replyToMessageId });
+        replyQuotes.push({ sourceId, quote: replyQuote });
         const turnId = await fixtureTurn(client, threadId, 'local-development', channel, sourceId);
         if (failSubmit) throw new Error('Fixture turn queue unavailable.');
         return turnId;
@@ -5627,7 +5691,38 @@ test(
           sourceId: `channel:whatsapp:555000:wamid.chunk-reply-${index}`,
           messageId: multipart,
         });
+        assert.equal(replyQuotes.at(-1)?.quote, undefined);
       }
+
+      const quotedReply = telegramPayload(9001);
+      Object.assign(quotedReply.message, {
+        text: 'What about this one?',
+        reply_to_message: {
+          message_id: 9000,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: 123456, type: 'private' },
+          caption: '  Synthetic   gallery\nopening  ',
+          photo: [{ file_id: 'fixture-quoted-photo' }],
+        },
+      });
+      assert.equal((await sendTelegram(quotedReply)).statusCode, 200);
+      await channels.drain();
+      assert.deepEqual(replyTargets.at(-1), {
+        sourceId: 'channel:telegram:987:123456:9001',
+        messageId: undefined,
+      });
+      assert.deepEqual(replyQuotes.at(-1), {
+        sourceId: 'channel:telegram:987:123456:9001',
+        quote: '[photo] Synthetic gallery opening',
+      });
+      assert.equal(
+        (
+          await pool.query('SELECT provider_reply_quote FROM channel_inbox WHERE source_id=$1', [
+            'channel:telegram:987:123456:9001',
+          ])
+        ).rows[0].provider_reply_quote,
+        '[photo] Synthetic gallery opening',
+      );
 
       const imageReply = await addReply(
         'channel:whatsapp:555000:wamid.good',

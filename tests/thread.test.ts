@@ -3721,6 +3721,19 @@ test(
           );
           assert.match(previous!.text, /Research → Comparison: Once reviewed/);
           assert.doesNotMatch(JSON.stringify(followupContext.replyTo), /"edges"|"presentation"/);
+          const quotedFromChat = await thread.submitUserMessage('Is this still on?', [], {
+            channel: 'telegram:fixture',
+            sourceId: `channel:telegram:fixture:${randomUUID()}`,
+            replyQuote: '[photo] Synthetic gallery opening',
+          });
+          await waitFor(settled(quotedFromChat.turnId));
+          assert.deepEqual(ran(quotedFromChat.turnId)!.replyTo, {
+            role: 'quote',
+            text: '[photo] Synthetic gallery opening',
+          });
+          await assert.rejects(
+            thread.submitUserMessage('Is this still on?', [], { replyQuote: 'Unanchored passage' }),
+          );
         },
       );
 

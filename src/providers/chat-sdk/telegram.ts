@@ -20,6 +20,7 @@ export const telegramMessage = z.object({
     .object({ message_id: z.number().int().nonnegative() })
     .passthrough()
     .optional(),
+  quote: z.unknown().optional(),
   date: z.number().int().positive(),
   text: z.string().trim().max(100_000).default(''),
   caption: z.string().max(100_000).optional(),
@@ -61,6 +62,70 @@ export const telegramMessage = z.object({
     type: z.literal('private'),
   }),
 });
+
+const replyQuoteLimit = 4000;
+
+const telegramRepliedContent = z.object({
+  text: z.string().optional().catch(undefined),
+  caption: z.string().optional().catch(undefined),
+  photo: z.array(z.unknown()).optional().catch(undefined),
+  video: z.unknown().optional(),
+  animation: z.unknown().optional(),
+  video_note: z.unknown().optional(),
+  voice: z.unknown().optional(),
+  audio: z.unknown().optional(),
+  document: z
+    .object({ file_name: z.string().optional().catch(undefined) })
+    .passthrough()
+    .optional()
+    .catch(undefined),
+  sticker: z
+    .object({ emoji: z.string().optional().catch(undefined) })
+    .passthrough()
+    .optional()
+    .catch(undefined),
+  location: z.unknown().optional(),
+  venue: z.unknown().optional(),
+  contact: z.unknown().optional(),
+  poll: z.unknown().optional(),
+});
+const telegramQuote = z.object({ text: z.string() }).passthrough();
+
+function repliedMediaLabel(content: z.infer<typeof telegramRepliedContent>) {
+  if (content.photo) return 'photo';
+  if (content.video_note) return 'video message';
+  if (content.animation) return 'GIF';
+  if (content.video) return 'video';
+  if (content.voice) return 'voice message';
+  if (content.audio) return 'audio file';
+  if (content.document)
+    return content.document.file_name ? `file "${content.document.file_name}"` : 'file';
+  if (content.sticker)
+    return content.sticker.emoji ? `sticker ${content.sticker.emoji}` : 'sticker';
+  if (content.venue || content.location) return 'location';
+  if (content.contact) return 'contact';
+  if (content.poll) return 'poll';
+  return undefined;
+}
+
+export function telegramReplyQuote(message: {
+  reply_to_message?: Record<string, unknown>;
+  quote?: unknown;
+}): string | undefined {
+  if (!message.reply_to_message) return undefined;
+  const content = telegramRepliedContent.safeParse(message.reply_to_message);
+  if (!content.success) return undefined;
+  const quote = telegramQuote.safeParse(message.quote);
+  const text = (quote.success ? quote.data.text : (content.data.text ?? content.data.caption ?? ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+  const label = repliedMediaLabel(content.data);
+  const value = [label && `[${label}]`, text].filter(Boolean).join(' ');
+  if (!value) return undefined;
+  if (value.length <= replyQuoteLimit) return value;
+  const cut = value.slice(0, replyQuoteLimit - 1);
+  return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
+}
 
 export function telegramAttachments(
   message: z.infer<typeof telegramMessage>,
